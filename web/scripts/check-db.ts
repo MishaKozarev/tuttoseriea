@@ -228,6 +228,47 @@ async function assertExactTablePrivileges(
   }
 }
 
+async function assertEditorialAiAccess(db: ReturnType<typeof getDb>): Promise<void> {
+  const schema = "editorial_ai";
+  await assertSchemaAccess(db, schema);
+  await assertNoSequencePrivileges(db, schema);
+  await assertNoDefaultPrivileges(db, schema);
+  await assertExactTablePrivileges(db, schema, "ai_operations", ["SELECT", "INSERT"]);
+  await assertExactTablePrivileges(db, schema, "ai_results", ["SELECT", "INSERT"]);
+
+  const unexpected = await db.execute(sql`
+    select 1 from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = ${schema} and c.relkind in ('r', 'p', 'v', 'm', 'f') and (
+      has_table_privilege(current_user, c.oid, 'DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
+      or has_any_column_privilege(current_user, c.oid, 'REFERENCES')
+      or (c.relname not in ('ai_operations', 'ai_results')
+        and has_any_column_privilege(current_user, c.oid, 'SELECT, INSERT, UPDATE'))
+      or exists (
+        select 1 from pg_attribute a
+        where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+          and has_column_privilege(current_user, c.oid, a.attnum, 'UPDATE')
+            <> (c.relname = 'ai_operations' and a.attname in
+              ('dispatch_started_at', 'dispatch_claim_version', 'outcome', 'error_code', 'finished_at'))
+      )
+    )
+  `);
+  if (unexpected.rows.length) {
+    throw new Error("DATABASE_URL has unexpected editorial AI privileges");
+  }
+
+  const guard = "editorial_ai.guard_operation_mutation()";
+  const access = firstRow(
+    (await db.execute(sql<TablePrivilegeRow>`
+      select has_function_privilege(current_user, ${guard}, 'EXECUTE') as allowed
+    `)).rows,
+    "editorial AI mutation guard",
+  );
+  if (access.allowed !== false) {
+    throw new Error("DATABASE_URL can execute the editorial AI mutation guard directly");
+  }
+}
+
 async function assertIdentityReadOnlyAccess(db: ReturnType<typeof getDb>): Promise<void> {
   await assertSchemaAccess(db, "identity");
   await assertNoSequencePrivileges(db, "identity");
@@ -513,6 +554,7 @@ async function main(): Promise<void> {
   await assertIdentityReadOnlyAccess(db);
   await assertJobsExecutionAccess(db);
   await assertFootballAccess(db);
+  await assertEditorialAiAccess(db);
 
   await assertRuntimeDdlDenied(db);
 
@@ -533,6 +575,7 @@ async function main(): Promise<void> {
   console.log("jobs_role_table_grants=exact");
   console.log("jobs_admin_requests_update_delete_denied=true");
   console.log("football_role_table_grants=exact");
+  console.log("editorial_ai_role_table_and_column_grants=exact");
 }
 
 main()

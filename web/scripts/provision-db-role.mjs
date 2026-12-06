@@ -26,6 +26,13 @@ const articleTablePrivileges = [
   ["publication_tags", ["SELECT", "INSERT", "DELETE"]],
   ["publication_images", ["SELECT", "INSERT", "DELETE"]],
 ];
+const editorialAiUpdateColumns = [
+  "dispatch_started_at",
+  "dispatch_claim_version",
+  "outcome",
+  "error_code",
+  "finished_at",
+];
 const authTablePrivileges = [
   {
     tableName: "users",
@@ -508,6 +515,40 @@ async function syncBaseSchemaPrivileges(client, migrationRole, appRole, schema) 
   await verifyNoDefaultPrivileges(client, appRole, schema);
 }
 
+async function syncEditorialAiPrivileges(client, migrationRole, appRole) {
+  const schema = "editorial_ai";
+  await syncBaseSchemaPrivileges(client, migrationRole, appRole, schema);
+
+  const runtime = quoteIdentifier(appRole);
+  const operations = qualifiedName(schema, "ai_operations");
+  const results = qualifiedName(schema, "ai_results");
+  const updateColumns = editorialAiUpdateColumns.map(quoteIdentifier).join(", ");
+  await client.query(`grant select, insert on ${operations}, ${results} to ${runtime}`);
+  await client.query(`grant update (${updateColumns}) on ${operations} to ${runtime}`);
+  await verifyExactTablePrivileges(client, appRole, schema, "ai_operations", ["SELECT", "INSERT"]);
+  await verifyExactTablePrivileges(client, appRole, schema, "ai_results", ["SELECT", "INSERT"]);
+
+  const unexpected = await client.query(`
+    select 1 from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = $1 and c.relkind in ('r', 'p', 'v', 'm', 'f') and (
+      has_table_privilege($2, c.oid, 'DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
+      or has_any_column_privilege($2, c.oid, 'REFERENCES')
+      or (c.relname not in ('ai_operations', 'ai_results')
+        and has_any_column_privilege($2, c.oid, 'SELECT, INSERT, UPDATE'))
+      or exists (
+        select 1 from pg_attribute a
+        where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+          and has_column_privilege($2, c.oid, a.attnum, 'UPDATE')
+            <> (c.relname = 'ai_operations' and a.attname = any($3::text[]))
+      )
+    )
+  `, [schema, appRole, editorialAiUpdateColumns]);
+  if (unexpected.rows.length) {
+    throw new Error("Unexpected editorial AI runtime privileges");
+  }
+}
+
 async function syncAuthSchemaPrivileges(client, migrationRole, appRole, schema) {
   await assertSchemaExists(client, schema);
 
@@ -722,6 +763,10 @@ async function main() {
     );
   }
 
+  if (appSchemas.includes("editorial_ai")) {
+    throw new Error("DATABASE_APP_SCHEMAS must not include editorial_ai; grants are synchronized explicitly");
+  }
+
   const pool = new Pool({ connectionString: migrationDatabaseUrl, max: 1 });
   const client = await pool.connect();
   let lockAcquired = false;
@@ -786,6 +831,7 @@ async function main() {
     await syncIdentitySchemaPrivileges(client, migrationRole, appRole, identitySchemaName);
     await syncJobsSchemaPrivileges(client, migrationRole, appRole, jobsSchemaName);
     await syncFootballSchemaPrivileges(client, migrationRole, appRole, footballSchemaName);
+    await syncEditorialAiPrivileges(client, migrationRole, appRole);
     for (const [schema, tables] of [
       ["taxonomy", [["football_tags", ["SELECT", "INSERT"]]]],
       ["article", articleTablePrivileges],
@@ -824,6 +870,7 @@ async function main() {
     console.log("jobs_table_grants=exact");
     console.log("jobs_admin_requests_grants=select_insert");
     console.log("football_table_grants=exact");
+    console.log("editorial_ai_table_and_column_grants=exact");
     console.log("taxonomy_tags_select_insert_categories_crud=exact");
     console.log("application_role_superuser=false");
     console.log("application_role_create_schema=false");
