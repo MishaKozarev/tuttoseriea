@@ -86,7 +86,7 @@ jobs:
 
       - name: Check VDS sudoers template
         shell: bash
-        run: /usr/sbin/visudo -cf scripts/vds/tuttoseriea-deploy.sudoers
+        run: /usr/sbin/visudo.ws -cf scripts/vds/tuttoseriea-deploy.sudoers
 
       - name: Install Playwright browser
         working-directory: web

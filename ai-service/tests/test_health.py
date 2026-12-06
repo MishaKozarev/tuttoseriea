@@ -15,6 +15,7 @@ from tuttoseriea_ai_service.errors import (
     ERROR_CODE_VALIDATION_ERROR,
     REQUEST_ID_HEADER,
     ApplicationError,
+    error_responses,
     normalize_request_id,
 )
 from tuttoseriea_ai_service.main import create_app
@@ -54,7 +55,7 @@ def add_error_test_routes(app: FastAPI) -> None:
             status_code=409,
         )
 
-    @app.get("/test/validation")
+    @app.get("/test/validation", responses=error_responses(422))
     def validation_error(limit: int) -> dict[str, int]:
         return {"limit": limit}
 
@@ -359,6 +360,42 @@ def test_internal_health_logs_request_id(
     serialized = StructuredJsonFormatter().format(record)
     assert '"requestId":"internal-health-log-request"' in serialized
     assert "expected-key" not in serialized
+
+
+def test_http_request_logs_use_route_templates_and_hide_unmatched_paths(
+    app: FastAPI,
+    caplog,
+) -> None:
+    @app.get("/test/items/{item_id}")
+    def item(item_id: str) -> dict[str, str]:
+        return {"status": "ok"}
+
+    sensitive_segment = "synthetic-private-path-segment"
+    with caplog.at_level(logging.INFO):
+        with TestClient(app) as client:
+            caplog.clear()
+            matched = client.get(
+                f"/test/items/{sensitive_segment}?token=synthetic-private-query",
+                headers={REQUEST_ID_HEADER: "matched-route"},
+            )
+            unmatched = client.get(
+                f"/not-a-route/{sensitive_segment}?token=synthetic-private-query",
+                headers={REQUEST_ID_HEADER: "unmatched-route"},
+            )
+
+    assert matched.status_code == 200
+    assert unmatched.status_code == 404
+    records = request_completed_records(caplog.records)
+    assert len(records) == 2
+    paths = {record.request_id: record.context["path"] for record in records}
+    assert paths == {
+        "matched-route": "/test/items/{item_id}",
+        "unmatched-route": "<unmatched>",
+    }
+    for record in records:
+        serialized = StructuredJsonFormatter().format(record)
+        assert sensitive_segment not in serialized
+        assert "synthetic-private-query" not in serialized
 
 
 def test_request_completed_logs_keep_sequential_request_ids_isolated(
