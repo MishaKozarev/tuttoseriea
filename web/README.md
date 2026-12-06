@@ -510,12 +510,18 @@ The generated file is:
 src/generated/ai-service-openapi.d.ts
 ```
 
-The current web client is a small server-only wrapper for
-`GET /internal/health`. It uses native `fetch`, reads `AI_SERVICE_URL` and
-`AI_SERVICE_INTERNAL_API_KEY` from server environment variables, and sends the
-secret through `X-Internal-API-Key` while propagating `X-Request-ID`.
+The server-only wrapper for `GET /internal/health` reads `AI_SERVICE_URL` and
+`AI_SERVICE_INTERNAL_API_KEY`. It passes the destination, service key, resolved
+request ID and limits to a shared Node HTTP/HTTPS transport. Each call sends
+one request with `Cache-Control: no-store`. Redirects end the call.
 
-Run the mocked client check:
+Health defaults to a total deadline of 5000 ms and a 16 KiB response limit,
+including error bodies. The caller can set `timeoutMs` and `maxResponseBytes`
+in the request context. The transport requires UTF-8 JSON, a matching
+`X-Request-ID` and an exact health or error schema. See the HTTP contract in
+`docs/architecture/ai-service.md` at the repository root.
+
+Run the ordinary Node transport fixtures and Web wrapper checks:
 
 ```bash
 pnpm ai:client:check
@@ -562,11 +568,15 @@ Web maps AI-service failures without passing through raw upstream bodies:
 
 - timeout: HTTP `504`, `AI_SERVICE_TIMEOUT`;
 - network/connectivity failure: HTTP `502`, `AI_SERVICE_NETWORK_ERROR`;
-- AI-service `5xx`: HTTP `502`, `AI_SERVICE_UNAVAILABLE`;
-- malformed or unexpected upstream response: HTTP `502`,
+- recognized, correlated AI-service `5xx` errors: HTTP `502`, `AI_SERVICE_UNAVAILABLE`;
+- malformed, oversized, uncorrelated or unexpected upstream response: HTTP `502`,
   `AI_SERVICE_BAD_RESPONSE`;
-- known expected AI-service `400`, `404`, `409` and `422`: same HTTP status,
+- recognized, correlated AI-service `400`, `404`, `409` and `422`: same HTTP status,
   `AI_SERVICE_REQUEST_REJECTED`.
+
+Service-auth failures return 401/403 from FastAPI. The Web wrapper maps those
+upstream statuses to 502 with `AI_SERVICE_BAD_RESPONSE`. User-facing errors
+contain a local message and the original Web request ID.
 
 Run the local error contract checks:
 

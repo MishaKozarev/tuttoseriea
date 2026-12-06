@@ -56,7 +56,7 @@
     "test": "pnpm run test:contracts && pnpm run test:unit",
     "ai:contract:generate": "node ../scripts/generate-ai-service-contract.mjs",
     "ai:contract:check": "node ../scripts/generate-ai-service-contract.mjs --check",
-    "ai:client:check": "node --conditions react-server --import tsx scripts/check-ai-service-client.ts",
+    "ai:client:check": "node --test scripts/check-ai-service-transport.mjs && node --conditions react-server --import tsx scripts/check-ai-service-client.ts",
     "ai:client:check:live": "node --conditions react-server --import tsx scripts/check-ai-service-live.ts"
   },
   "dependencies": {
