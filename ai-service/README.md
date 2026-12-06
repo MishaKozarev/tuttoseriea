@@ -1,9 +1,7 @@
 # ai-service
 
-Minimal FastAPI foundation for the internal `ai-service/`.
-
-Stage 2.6 does not connect to PostgreSQL, call AI providers, implement vector
-storage or integrate with `web/`.
+Internal FastAPI service with a Web health contract and a Python structured
+generation interface. LOCAL and CI exercise generation with offline fixtures.
 
 ## Requirements
 
@@ -22,6 +20,13 @@ cp .env.example .env.local
 
 Set `AI_SERVICE_INTERNAL_API_KEY` to a LOCAL-only value before startup. Do not
 commit real service-to-service secrets.
+
+The optional `OpenAIStructuredGenerator` implements the Python interface through
+the Responses API. Its caller explicitly constructs the adapter with
+`load_openai_generation_settings()`. This reads `OPENAI_API_KEY` and
+`OPENAI_STRUCTURED_MODEL` and accepts an optional `OPENAI_MAX_OUTPUT_TOKENS`
+ceiling (1–4096, default 4096). Choose a compatible model before authorizing a
+real call. Health and automated checks require only their existing settings.
 
 ## Commands
 
