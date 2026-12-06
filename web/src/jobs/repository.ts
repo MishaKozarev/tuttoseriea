@@ -35,7 +35,7 @@ type ExecutionScope = {
   idempotencyKey: string;
 };
 
-type LeaseIdentity = {
+export type LeaseIdentity = {
   id: string;
   runnerId: string;
   claimVersion: number;
@@ -260,6 +260,26 @@ export class JobRepository {
     });
   }
 
+  /** Check ownership after any lock wait, on the caller's transaction client. */
+  async lockLiveExecution(input: LeaseIdentity, client: PoolClient): Promise<boolean> {
+    const locked = await client.query(
+      `select id from ${this.executionsTable} where id = $1 for update`,
+      [input.id],
+    );
+    if (locked.rowCount !== 1) return false;
+
+    const live = await client.query(
+      `select id from ${this.executionsTable}
+       where id = $1
+         and status = 'running'
+         and claimed_by = $2
+         and claim_version = $3
+         and lease_expires_at > clock_timestamp()`,
+      [input.id, input.runnerId, input.claimVersion],
+    );
+    return live.rowCount === 1;
+  }
+
   async recoverExpiredExecution(id: string, scope: ExecutionScope, adminRequestId?: string): Promise<void> {
     await this.withExecutionLock(id, async (client) => {
       if (!await this.canOperateExecution(client, id, adminRequestId)) return;
@@ -341,24 +361,31 @@ export class JobRepository {
     return execution ? toClaimedExecution(execution) : null;
   }
 
-  async finalizeSuccess(input: LeaseIdentity): Promise<JobExecution | null> {
+  async finalizeSuccess(
+    input: LeaseIdentity,
+    transactionClient?: PoolClient,
+  ): Promise<JobExecution | null> {
+    if (transactionClient && !await this.lockLiveExecution(input, transactionClient)) return null;
+
+    const client = transactionClient ?? this.pool;
+    const clock = transactionClient ? "clock_timestamp()" : "now()";
     return firstExecution(
-      await this.pool.query<JobExecutionRow>(
+      await client.query<JobExecutionRow>(
         `
           update ${this.executionsTable}
           set
             status = 'succeeded',
             claimed_by = null,
             lease_expires_at = null,
-            finished_at = now(),
+            finished_at = ${clock},
             last_error_code = null,
             last_error_message = null,
-            updated_at = now()
+            updated_at = ${clock}
           where id = $1
             and status = 'running'
             and claimed_by = $2
             and claim_version = $3
-            and lease_expires_at > now()
+            and lease_expires_at > ${clock}
           returning *
         `,
         [input.id, input.runnerId, input.claimVersion],
@@ -399,24 +426,31 @@ export class JobRepository {
     );
   }
 
-  async finalizeFailure(input: LeaseIdentity & ErrorInfo): Promise<JobExecution | null> {
+  async finalizeFailure(
+    input: LeaseIdentity & ErrorInfo,
+    transactionClient?: PoolClient,
+  ): Promise<JobExecution | null> {
+    if (transactionClient && !await this.lockLiveExecution(input, transactionClient)) return null;
+
+    const client = transactionClient ?? this.pool;
+    const clock = transactionClient ? "clock_timestamp()" : "now()";
     return firstExecution(
-      await this.pool.query<JobExecutionRow>(
+      await client.query<JobExecutionRow>(
         `
           update ${this.executionsTable}
           set
             status = 'failed',
             claimed_by = null,
             lease_expires_at = null,
-            finished_at = now(),
+            finished_at = ${clock},
             last_error_code = $4,
             last_error_message = $5,
-            updated_at = now()
+            updated_at = ${clock}
           where id = $1
             and status = 'running'
             and claimed_by = $2
             and claim_version = $3
-            and lease_expires_at > now()
+            and lease_expires_at > ${clock}
           returning *
         `,
         [input.id, input.runnerId, input.claimVersion, input.code, input.message],
