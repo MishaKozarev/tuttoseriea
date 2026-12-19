@@ -110,10 +110,15 @@ export class JobRepository {
   private readonly executionsTable: string;
   private readonly adminRequestsTable: string;
 
-  constructor(config: Pick<JobRunnerConfig, "databaseUrl" | "jobsSchema">) {
+  constructor(config: Pick<JobRunnerConfig, "databaseUrl" | "jobsSchema">, timeoutMs?: number) {
     this.pool = new Pool({
       connectionString: config.databaseUrl,
       max: 5,
+      ...(timeoutMs === undefined ? {} : {
+        connectionTimeoutMillis: timeoutMs,
+        statement_timeout: timeoutMs,
+        query_timeout: timeoutMs + 1000,
+      }),
     });
     this.executionsTable = `${quoteIdentifier(config.jobsSchema)}.${quoteIdentifier("executions")}`;
     this.adminRequestsTable = `${quoteIdentifier(config.jobsSchema)}.${quoteIdentifier("admin_requests")}`;
@@ -308,8 +313,9 @@ export class JobRepository {
     leaseSeconds: number,
     expectedScope?: ExecutionScope,
     adminRequestId?: string,
+    lockedClient?: PoolClient,
   ): Promise<ClaimedJobExecution | null> {
-    return this.withExecutionLock(id, async (client) => {
+    const claim = async (client: PoolClient) => {
       // Separate statement after locking: an association committed while we waited is visible.
       if (!await this.canOperateExecution(client, id, adminRequestId)) return null;
       const claimed = await client.query<JobExecutionRow>(
@@ -326,6 +332,7 @@ export class JobRepository {
           where id = $1
             and status = 'pending'
             and available_at <= clock_timestamp()
+            ${lockedClient ? "and attempt_count < max_attempts" : ""}
             and ($4::text is null or (type = $4 and idempotency_key = $5))
           returning *
         `,
@@ -334,24 +341,29 @@ export class JobRepository {
       const execution = firstExecution(claimed);
 
       return execution ? toClaimedExecution(execution) : null;
-    });
+    };
+    // The consumer has already locked this execution using FOR UPDATE SKIP LOCKED.
+    return lockedClient ? claim(lockedClient) : this.withExecutionLock(id, claim);
   }
 
   async heartbeat(
     input: LeaseIdentity,
     leaseSeconds: number,
+    transactionClient?: PoolClient,
   ): Promise<ClaimedJobExecution | null> {
-    const heartbeat = await this.pool.query<JobExecutionRow>(
+    if (transactionClient && !await this.lockLiveExecution(input, transactionClient)) return null;
+    const clock = transactionClient ? "clock_timestamp()" : "now()";
+    const heartbeat = await (transactionClient ?? this.pool).query<JobExecutionRow>(
       `
         update ${this.executionsTable}
         set
-          lease_expires_at = now() + ($4::int * interval '1 second'),
-          updated_at = now()
+          lease_expires_at = ${clock} + ($4::int * interval '1 second'),
+          updated_at = ${clock}
         where id = $1
           and status = 'running'
           and claimed_by = $2
           and claim_version = $3
-          and lease_expires_at > now()
+          and lease_expires_at > ${clock}
         returning *
       `,
       [input.id, input.runnerId, input.claimVersion, leaseSeconds],
@@ -393,24 +405,26 @@ export class JobRepository {
     );
   }
 
-  async finalizeRetry(input: RetryInput): Promise<JobExecution | null> {
+  async finalizeRetry(input: RetryInput, transactionClient?: PoolClient): Promise<JobExecution | null> {
+    if (transactionClient && !await this.lockLiveExecution(input, transactionClient)) return null;
+    const clock = transactionClient ? "clock_timestamp()" : "now()";
     return firstExecution(
-      await this.pool.query<JobExecutionRow>(
+      await (transactionClient ?? this.pool).query<JobExecutionRow>(
         `
           update ${this.executionsTable}
           set
             status = 'pending',
-            available_at = now() + ($4::int * interval '1 second'),
+            available_at = ${clock} + ($4::int * interval '1 second'),
             claimed_by = null,
             lease_expires_at = null,
             last_error_code = $5,
             last_error_message = $6,
-            updated_at = now()
+            updated_at = ${clock}
           where id = $1
             and status = 'running'
             and claimed_by = $2
             and claim_version = $3
-            and lease_expires_at > now()
+            and lease_expires_at > ${clock}
             and attempt_count < max_attempts
           returning *
         `,

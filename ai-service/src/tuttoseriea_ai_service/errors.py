@@ -34,6 +34,8 @@ _VALIDATION_ERROR_MESSAGE = "Request validation failed"
 logger = logging.getLogger(__name__)
 
 _ERROR_DOCUMENTATION = {
+    400: ("Bad request", "HTTP_400"),
+    413: ("Request too large", "HTTP_413"),
     401: ("Missing internal API key", ERROR_CODE_INTERNAL_API_KEY_MISSING),
     403: ("Invalid internal API key", ERROR_CODE_INTERNAL_API_KEY_INVALID),
     404: ("Resource not found", ERROR_CODE_NOT_FOUND),

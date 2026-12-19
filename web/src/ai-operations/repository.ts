@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { JobRepository, type LeaseIdentity } from "../jobs/repository";
+import { normalizeRetryDelaySeconds, type JobRunnerConfig } from "../jobs/config";
 import type { JsonObject } from "../jobs/types";
 import {
   AI_REQUEST_FINGERPRINT_VERSION,
@@ -25,7 +26,7 @@ const ADMISSION_LOCK_NAMESPACE = 910230213;
 const operationsTable = "editorial_ai.ai_operations";
 const resultsTable = "editorial_ai.ai_results";
 
-type AiOperation = ResolvedAiExecution & {
+export type AiOperation = ResolvedAiExecution & {
   id: string;
   executionId: string;
   actorAccountId: string | null;
@@ -59,6 +60,12 @@ type OperationRow = Omit<AiOperation, "source"> & {
 };
 
 type AdmissionRow = OperationRow & { requestFingerprint: string; fingerprintVersion: number };
+
+type Policy = Pick<JobRunnerConfig, "retryDelaySeconds" | "retryDelayCapSeconds" | "leaseSeconds">;
+
+function backoff(attempt: number, policy: Policy) {
+  return normalizeRetryDelaySeconds(policy.retryDelaySeconds * 2 ** Math.max(0, attempt - 1), policy);
+}
 
 const operationColumns = `
   id, execution_id as "executionId", actor_account_id as "actorAccountId",
@@ -193,6 +200,80 @@ export class AiOperationRepository {
       );
       if (updated.rowCount !== 1) throw new AiStorageError("ai_storage_failure");
       if (!await this.jobs.lockLiveExecution(lease, client)) throw new AiStorageError("ai_lease_lost");
+    });
+  }
+
+  async retryBeforeDispatch(operationId: string, lease: LeaseIdentity, attempt: number, policy: Policy) {
+    await this.inTransaction(async (client) => {
+      const op = await this.lockOperation(client, operationId, lease);
+      if (op.dispatchClaimVersion !== null) throw new AiStorageError("ai_operation_state_conflict");
+      const pending = await this.jobs.finalizeRetry({
+        ...lease, delaySeconds: backoff(attempt, policy),
+        code: "ai_preflight_unavailable", message: "AI preflight temporarily unavailable.",
+      }, client);
+      if (!pending) throw new AiStorageError("ai_lease_lost");
+    });
+  }
+
+  // One short transaction per poll. The 0030 FK targets jobs.executions.
+  // Scope isolates synthetic runs from one another and from future workflows.
+  async takeNext(scope: string, runnerId: string, policy: Policy) {
+    return this.inTransaction(async (client) => {
+      const candidate = (await client.query<{
+        id: string; operation_id: string; status: string; attempt_count: number;
+        max_attempts: number; valid: boolean;
+      }>(`
+        select e.id, o.id as operation_id, e.status, e.attempt_count, e.max_attempts,
+          (e.idempotency_key = 'ai:' || o.id::text
+           and e.payload = jsonb_build_object('operationId',o.id)
+           and not exists (select 1 from jobs.admin_requests a where a.execution_id=e.id)) as valid
+        from jobs.executions e join ${operationsTable} o on o.execution_id=e.id
+        where e.type=$1 and o.key_scope=$2 and o.outcome is null
+          and ((e.status='pending' and e.available_at <= clock_timestamp())
+            or (e.status='running' and e.lease_expires_at <= clock_timestamp())
+            or e.status in ('failed','succeeded'))
+        order by e.available_at, e.id limit 1 for update of e skip locked
+      `, [AI_OPERATION_JOB_TYPE, scope])).rows[0];
+      if (!candidate) return null;
+      const { id, operation_id: operationId, status, attempt_count: attempts, max_attempts: max } = candidate;
+      const op = (await client.query<OperationRow>(
+        `select ${operationColumns} from ${operationsTable} where id=$1 and execution_id=$2 for update`,
+        [operationId, id],
+      )).rows[0];
+      if (!op || !candidate.valid || op.outcome || status === "succeeded" ||
+          (await client.query(`select 1 from ${resultsTable} where operation_id=$1`, [operationId])).rowCount) {
+        throw new AiStorageError("ai_operation_state_conflict");
+      }
+      if (status === "running" && !(await client.query(
+        "select 1 from jobs.executions where id=$1 and lease_expires_at <= clock_timestamp()", [id],
+      )).rowCount) return null;
+
+      const dispatched = op.dispatchClaimVersion !== null;
+      if (status === "failed" || dispatched || attempts >= max) {
+        const code = dispatched ? "ai_outcome_unknown" : "ai_generation_failed";
+        if (status !== "failed") {
+          await client.query(`update jobs.executions set status='failed', claimed_by=null,
+            lease_expires_at=null, finished_at=clock_timestamp(), updated_at=clock_timestamp(),
+            last_error_code=$2, last_error_message=$3 where id=$1`,
+          [id, code, failureMessages[code]]);
+        }
+        await client.query(`update ${operationsTable} set outcome=$2, error_code=$3,
+          finished_at=clock_timestamp() where id=$1`,
+        [operationId, dispatched ? code : "failed", code]);
+        return "reconciled" as const;
+      }
+      if (status === "running") {
+        await client.query(`update jobs.executions set status='pending', claimed_by=null,
+          lease_expires_at=null, available_at=clock_timestamp()+($2::int * interval '1 second'),
+          updated_at=clock_timestamp(), last_error_code='lease_expired',
+          last_error_message='Lease expired before dispatch.' where id=$1`,
+        [id, backoff(attempts, policy)]);
+        return "retry" as const;
+      }
+      const claim = await this.jobs.claimExecution(id, runnerId, policy.leaseSeconds, {
+        type: AI_OPERATION_JOB_TYPE, idempotencyKey: `ai:${operationId}`,
+      }, undefined, client);
+      return claim ? { claim, operation: mapOperation(op) } : null;
     });
   }
 

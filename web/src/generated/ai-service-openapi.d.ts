@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/generation/execute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Generation */
+        post: operations["generation_internal_generation_execute_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/internal/health": {
         parameters: {
             query?: never;
@@ -55,6 +72,53 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorDetail"];
         };
+        /** ExecutionRequest */
+        ExecutionRequest: {
+            generationConfig: components["schemas"]["Profile"];
+            /**
+             * Generationprofileversion
+             * @constant
+             */
+            generationProfileVersion: "fake.v1";
+            /** Inputschemaversion */
+            inputSchemaVersion: number;
+            inputSnapshot: components["schemas"]["Snapshot"];
+            /** Operationid */
+            operationId: string;
+            /**
+             * Promptversion
+             * @constant
+             */
+            promptVersion: "v1";
+            /** Remainingms */
+            remainingMs: number;
+            /**
+             * Workflowkey
+             * @constant
+             */
+            workflowKey: "synthetic.structured.v1";
+            /**
+             * Workflowversion
+             * @constant
+             */
+            workflowVersion: "v1";
+        };
+        /** Failed */
+        Failed: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "REFUSAL" | "INCOMPLETE_OUTPUT" | "INVALID_OUTPUT" | "OUTPUT_LIMIT_EXCEEDED";
+            /** Operationid */
+            operationId: string;
+            /**
+             * Status
+             * @default failed
+             * @constant
+             */
+            status: "failed";
+        };
         /** HealthResponse */
         HealthResponse: {
             /**
@@ -62,6 +126,94 @@ export interface components {
              * @constant
              */
             status: "ok";
+        };
+        /** Item */
+        Item: {
+            /** Label */
+            label: string;
+        };
+        /** NotStarted */
+        NotStarted: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "VERSION_UNAVAILABLE" | "INVALID_REQUEST" | "INVALID_CONFIGURATION" | "UNSUPPORTED_SCHEMA" | "DEADLINE_EXPIRED" | "TEMPORARY_NOT_STARTED";
+            /** Operationid */
+            operationId: string;
+            /**
+             * Status
+             * @default not_started
+             * @constant
+             */
+            status: "not_started";
+        };
+        Outcome: components["schemas"]["Success"] | components["schemas"]["NotStarted"] | components["schemas"]["Failed"] | components["schemas"]["Unknown"];
+        /** Profile */
+        Profile: {
+            /** Maxoutputbytes */
+            maxOutputBytes: number;
+            /** Maxoutputtokens */
+            maxOutputTokens: number;
+            /**
+             * Model
+             * @constant
+             */
+            model: "synthetic";
+            /**
+             * Provider
+             * @constant
+             */
+            provider: "fake";
+            /** Timeoutms */
+            timeoutMs: number;
+        };
+        /** Snapshot */
+        Snapshot: {
+            /** Text */
+            text: string;
+        };
+        /** Success */
+        Success: {
+            /** Operationid */
+            operationId: string;
+            payload: components["schemas"]["SyntheticResult"];
+            /**
+             * Resultschemaversion
+             * @default 1
+             * @constant
+             */
+            resultSchemaVersion: 1;
+            /**
+             * Status
+             * @default succeeded
+             * @constant
+             */
+            status: "succeeded";
+            usage: components["schemas"]["Usage"] | null;
+        };
+        /** SyntheticResult */
+        SyntheticResult: {
+            /** Items */
+            items: components["schemas"]["Item"][];
+        };
+        /** Unknown */
+        Unknown: {
+            /** Operationid */
+            operationId: string;
+            /**
+             * Status
+             * @default outcome_unknown
+             * @constant
+             */
+            status: "outcome_unknown";
+        };
+        /** Usage */
+        Usage: {
+            /** Inputtokens */
+            inputTokens: number;
+            /** Outputtokens */
+            outputTokens: number;
         };
     };
     responses: {
@@ -154,6 +306,155 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    /** @description Matches error.requestId on error responses. */
+                    "X-Request-ID": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "code": "INTERNAL_SERVER_ERROR",
+                     *         "message": "Internal server error",
+                     *         "requestId": "example-request"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    generation_internal_generation_execute_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional correlation ID. Trimmed valid values are reused; missing or invalid values are replaced by a UUID. Invalid values do not cause validation errors. */
+                "X-Request-ID"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExecutionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    /** @description Matches error.requestId on error responses. */
+                    "X-Request-ID": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Outcome"];
+                };
+            };
+            /** @description Bad request */
+            400: {
+                headers: {
+                    /** @description Matches error.requestId on error responses. */
+                    "X-Request-ID": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "code": "HTTP_400",
+                     *         "message": "Bad request",
+                     *         "requestId": "example-request"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Missing internal API key */
+            401: {
+                headers: {
+                    /** @description Matches error.requestId on error responses. */
+                    "X-Request-ID": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "code": "INTERNAL_API_KEY_MISSING",
+                     *         "message": "Missing internal API key",
+                     *         "requestId": "example-request"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid internal API key */
+            403: {
+                headers: {
+                    /** @description Matches error.requestId on error responses. */
+                    "X-Request-ID": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "code": "INTERNAL_API_KEY_INVALID",
+                     *         "message": "Invalid internal API key",
+                     *         "requestId": "example-request"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request too large */
+            413: {
+                headers: {
+                    /** @description Matches error.requestId on error responses. */
+                    "X-Request-ID": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "code": "HTTP_413",
+                     *         "message": "Request too large",
+                     *         "requestId": "example-request"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    /** @description Matches error.requestId on error responses. */
+                    "X-Request-ID": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "code": "VALIDATION_ERROR",
+                     *         "message": "Request validation failed",
+                     *         "requestId": "example-request"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Internal server error */
