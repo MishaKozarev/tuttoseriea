@@ -30,6 +30,7 @@ type JsonRequest<T> = {
   requestId: string;
   method?: "GET" | "POST";
   body?: string;
+  signal?: AbortSignal;
   timeoutMs: number;
   maxResponseBytes: number;
   decode: (body: unknown) => T;
@@ -132,6 +133,9 @@ export async function requestAiServiceJson<T>(options: JsonRequest<T>): Promise<
   }
   const deadline = performance.now() + timeoutMs;
   const controller = new AbortController();
+  const cancel = () => controller.abort();
+  options.signal?.addEventListener("abort", cancel, { once: true });
+  if (options.signal?.aborted) cancel();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const checkDeadline = () => {
     if (controller.signal.aborted || performance.now() >= deadline) {
@@ -140,6 +144,7 @@ export async function requestAiServiceJson<T>(options: JsonRequest<T>): Promise<
   };
   let response: IncomingMessage | undefined;
   try {
+    checkDeadline();
     // A single native request also avoids fetch's automatic 421 replay.
     const request = url.protocol === "https:" ? httpsRequest : httpRequest;
     response = await new Promise<IncomingMessage>((resolve, reject) => {
@@ -187,6 +192,7 @@ export async function requestAiServiceJson<T>(options: JsonRequest<T>): Promise<
     throw new AiServiceTransportError("NETWORK_ERROR");
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener("abort", cancel);
     response?.destroy();
     controller.abort();
   }

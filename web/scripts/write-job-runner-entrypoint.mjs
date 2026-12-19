@@ -7,6 +7,11 @@ const runnerDirectory = path.join(appDirectory, "dist", "job-runner");
 
 await mkdir(runnerDirectory, { recursive: true });
 await writeFile(
+  path.join(runnerDirectory, "ai-consumer.js"),
+  'require("./jobs/ai-consumer-cli.js").startAiConsumerCli();\n',
+  "utf8",
+);
+await writeFile(
   path.join(runnerDirectory, "cli.js"),
   'require("./jobs/cli.js");\n',
   "utf8",

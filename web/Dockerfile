@@ -49,6 +49,7 @@ COPY --from=builder --chown=node:node /app/scripts/migrate-db.mjs ./scripts/migr
 COPY --from=builder --chown=node:node /app/scripts/provision-db-role.mjs ./scripts/provision-db-role.mjs
 
 USER node
+RUN node job-runner/ai-consumer.js --check-runtime
 
 EXPOSE 3000
 

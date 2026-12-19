@@ -135,7 +135,11 @@ def test_production_openapi_describes_actual_health_and_framework_errors(
 ) -> None:
     contract = app.openapi()
     assert app.openapi() is contract
-    assert set(contract["paths"]) == {"/health", "/internal/health"}
+    generation = "/internal/generation/execute"
+    assert set(contract["paths"]) == {"/health", "/internal/health", generation}
+    post = contract["paths"][generation]["post"]
+    assert post["security"] == [{"APIKeyHeader": []}]
+    assert set(post["responses"]) == {"200","400","401","403","413","422","500"}
     assert "404/NOT_FOUND" in contract["info"]["description"]
     assert "405/METHOD_NOT_ALLOWED" in contract["info"]["description"]
     schemas = contract["components"]["schemas"]
@@ -152,7 +156,7 @@ def test_production_openapi_describes_actual_health_and_framework_errors(
     assert schemas["ErrorDetail"]["properties"]["requestId"]["pattern"] == (
         REQUEST_ID_PATTERN
     )
-    for path in contract["paths"]:
+    for path in ("/health", "/internal/health"):
         operation = contract["paths"][path]["get"]
         responses = operation["responses"]
         assert responses["200"]["content"]["application/json"]["schema"] == {
