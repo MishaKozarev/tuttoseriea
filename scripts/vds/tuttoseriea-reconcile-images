@@ -32,6 +32,7 @@ PGVECTOR = "pgvector/pgvector:0.8.6-pg18"
 DOCKER = ("/usr/bin/docker", "--host", "unix:///var/run/docker.sock")
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C"}
 ID_PATTERN = re.compile(r"sha256:[0-9a-f]{64}\Z")
+TAG_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\Z")
 TUPLE_PATTERN = re.compile(r"[0-9a-f]{40} sha256:[0-9a-f]{64} sha256:[0-9a-f]{64}\Z")
 MARKER = b"__TUTTOSERIEA_SNAPSHOT_END__\n"
 
@@ -303,9 +304,9 @@ def inventory():
     for image_id in sorted(image_ids()):
         item = inspect_image(image_id)
         require(item["id"] == image_id, "local image identity mismatch")
-        for reference in item["digests"]:
+        for reference in item["digests"] + item["tags"]:
             require(reference not in bindings or bindings[reference] == image_id,
-                    "RepoDigest maps to multiple local image IDs")
+                    "image alias maps to multiple local image IDs")
             bindings[reference] = image_id
         result[image_id] = item
     return result
@@ -368,20 +369,31 @@ def classify(images, protected):
         invalid = False
         for reference in item["digests"]:
             repository, separator, value = reference.partition("@")
-            if not separator or not ID_PATTERN.fullmatch(value):
+            if not repository or not separator or not ID_PATTERN.fullmatch(value):
                 invalid = True
             repositories.add(repository)
-        tag_repositories = {reference.rsplit(":", 1)[0] for reference in item["tags"]}
+        tag_repositories = set()
+        for reference in item["tags"]:
+            if "@" in reference:
+                # A Docker digest mirror is not an independent tag or deletion authority.
+                repository, _, value = reference.partition("@")
+                if not ID_PATTERN.fullmatch(value) or item["tags"] != [reference] or item["digests"] != [reference]:
+                    invalid = True
+            else:
+                repository, separator, tag = reference.rpartition(":")
+                if not separator or not repository or not TAG_PATTERN.fullmatch(tag):
+                    invalid = True
+            tag_repositories.add(repository)
         project = bool(repositories.intersection(REPOSITORIES) or tag_repositories.intersection(REPOSITORIES)
                        or item.get("source") == PROJECT_SOURCE)
-        if repositories and not repositories.intersection(REPOSITORIES) and not project:
+        if repositories and not project and not invalid:
             retained.append({"image_id": image_id, "reason": "unrelated_repository"})
             continue
-        if not item["digests"] and tag_repositories and not project:
+        if not item["digests"] and tag_repositories and not project and not invalid:
             retained.append({"image_id": image_id, "reason": "unrelated_tagged_image"})
             continue
         if invalid or len(repositories) != 1 or not repositories.issubset(REPOSITORIES) or \
-                not tag_repositories.issubset(REPOSITORIES):
+                not tag_repositories.issubset(repositories):
             ambiguous.append({"image_id": image_id, "reason": "unclassified_or_shared_aliases"})
             continue
         candidates.append({"image_id": image_id, "repository": next(iter(repositories)),

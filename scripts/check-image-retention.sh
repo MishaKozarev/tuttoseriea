@@ -86,6 +86,8 @@ if args == ["image", "ls", "--all", "--no-trunc", "--quiet"]:
     data["lists"] = data.get("lists", 0) + 1
     if data.get("disappear") and data["lists"] == 2:
         data["images"].pop(data["disappear"], None)
+    if data.get("drop_mirror") and data["lists"] == 2:
+        data["images"][data["drop_mirror"]]["tags"] = []
     if data.get("new_alias") and data["lists"] == 2:
         data["images"][data["new_alias"]]["tags"] = ["example/foreign:alias"]
     if data.get("restore_protected_alias") and data["lists"] == 2:
@@ -99,7 +101,7 @@ elif args[:3] == ["image", "inspect", "--format"]:
     if data.get("inspect_failure") == reference:
         save(); sys.exit(43)
     matches = [item for item in data["images"].values()
-               if reference == item["id"] or reference in item["digests"] or reference in item["tags"]]
+               if reference == item["id"] or reference in (item.get("digests") or []) or reference in (item.get("tags") or [])]
     if len(matches) != 1:
         save(); sys.exit(44)
     if data.get("contradictory_reference") == reference:
@@ -231,6 +233,9 @@ with tempfile.TemporaryDirectory(prefix="tuttoseriea-image-retention.") as direc
         require(before == state_bytes(), "reconciler wrote release state")
         require("Config.Env" not in result.stdout.decode(), "unexpected env output")
         trace = [json.loads(line) for line in (root / "trace.jsonl").read_text().splitlines()]
+        if mode in (None, "--dry-run"):
+            require(not output["delete_attempts"] and not output["deleted"] and
+                    not any(cmd[:2] == ["image", "rm"] for cmd in trace), "dry-run attempted deletion")
         for command in trace:
             if command[:2] == ["image", "rm"]:
                 require(command[:3] == ["image", "rm", "--no-prune"] and len(command) == 4,
@@ -253,6 +258,123 @@ with tempfile.TemporaryDirectory(prefix="tuttoseriea-image-retention.") as direc
     require(output["pgvector_protected"][0]["image_id"] == image_id(9), "pgvector unprotected")
     require(output["running_protected"][0]["image"] == image_id(10), "outside-state running image unprotected")
     print("default_dry_run_current_neq_verified_prod_previous_running_pgvector_unrelated=passed")
+
+    # Reproduce the VDS metadata shape. The four missing bindings are independent
+    # of the other images' RepoTags. Keep the synthetic IDs separate from releases.
+    data = baseline()
+    missing = [{"environment": env, "release": label,
+                "reference": data["images"].pop(image_id(n))["digests"][0]}
+               for env, label, n in (("staging", "verified", 3), ("staging", "verified", 4),
+                                     ("production", "previous", 7), ("production", "previous", 8))]
+    for n in (10, 11, 12, 13):
+        del data["images"][image_id(n)]
+    data["containers"]["a" * 64]["image"] = image_id(1)
+    for n in (1, 2, 5, 6):
+        item = data["images"][image_id(n)]
+        item["tags"] = item["digests"][:]
+    batch = set()
+    for n in range(32):
+        item = meta(100 + n, web if n < 16 else ai, 1100 + n)
+        item["tags"] = item["digests"][:]
+        data["images"][item["id"]] = item
+        batch.add(item["id"])
+    set_data(data)
+    output, after = run()
+    require(output["missing_protected"] == missing and
+            output["staging_protection"] == output["production_protection"] == "DEGRADED",
+            "mirrored RepoTags changed missing release bindings")
+    require(not output["ambiguous"] and len(output["retained"]) == 5 and
+            {item["image_id"] for item in output["candidates"]} == batch and
+            all(item["digests"] == item["tags"] for item in output["candidates"]),
+            "mirrored RepoTags changed candidate identities or lost original aliases")
+    data["containers"]["b" * 64] = {"id":"b" * 64, "image":image_id(100), "running":False}
+    data["containers"]["a" * 64]["image"] = image_id(116)
+    (prod / "previous-release").write_text(release(5, 1101, 1117) + "\n")
+    set_data(data)
+    output, after = run()
+    require({item["image_id"] for item in output["candidates"]} ==
+            batch - {image_id(n) for n in (100, 101, 116, 117)} and
+            output["missing_protected"] == missing[:2] and output["production_protection"] == "HEALTHY",
+            "container or rollback protection lost for mirrored aliases")
+    print("mirrored_16_web_16_ai_four_missing_then_container_and_rollback_protection=passed")
+
+    data = baseline()
+    mirror = ai + "@" + sha(62)
+    data["images"][image_id(12)].update(tags=[mirror], source=None)
+    data["images"][image_id(11)]["tags"] = [web + ":sha-old", web + ":v1.0"]
+    data["images"][image_id(13)]["tags"] = ["example/third-party@" + sha(71)]
+    set_data(data)
+    output, after = run("--apply")
+    require(output["deleted"] == [image_id(11), image_id(12)] and image_id(13) in after["images"],
+            "ordinary tags, digest independent of local ID or foreign mirror misclassified")
+    print("ordinary_aliases_and_mirrored_digest_distinct_from_id_foreign_retained=passed")
+
+    data = baseline()
+    data["images"][image_id(11)].pop("tags")
+    data["images"][image_id(12)]["tags"] = None
+    set_data(data)
+    output, after = run()
+    require(len(output["candidates"]) == 2, "absent optional tags invalidated valid RepoDigests")
+
+    # Each invalid image must be reported, and one ambiguity blocks even a valid candidate.
+    data = baseline()
+    ref = web + "@" + sha(61)
+    malformed = [web + "@sha256:" + "A" * 64, web + "@sha256:abc", web + "@sha512:" + "0" * 64,
+                 web + "@@" + sha(61), web + "@" + sha(61) + "\n", web + ":tag@" + sha(61)]
+    cases = [
+        {}, {"tags": [], "digests": None}, {"tags": [ref]}, {"tags": [web + ":tag"]},
+        {"tags": [ai + ":tag"], "digests": [ref]},
+        {"tags": [web + "@" + sha(63)], "digests": [ref]},
+        {"tags": [ai + "@" + sha(61)], "digests": [ref]},
+        {"tags": [ref, web + ":mixed"], "digests": [ref]},
+        {"tags": [ref, web + "@" + sha(63)], "digests": [ref, web + "@" + sha(63)]},
+        {"tags": [ref], "digests": [ref, ai + "@" + sha(63)]},
+        {"tags": ["other/alias:latest"], "digests": [ref]},
+        {"tags": ["other/alias@" + sha(63)], "digests": [ref]},
+        {"tags": [], "digests": ["example/unknown@" + sha(61)]},
+    ]
+    cases += [{"tags": [tag], "digests": [ref]} for tag in
+              ("", web, web + ":", web + ":-bad", web + ":bad/tag", web + ":" + "x" * 129, *malformed)]
+    cases += [{"tags": [bad], "digests": [bad]} for bad in
+              (web + "@sha256:abc123", web + "@sha256:" + "F" * 64, web + "@sha1:" + "0" * 40)]
+    for index, aliases in enumerate(cases, 200):
+        # Distinct aliases across IDs: exercise classification, not the duplicate binding gate.
+        item = {"id": image_id(index), "source": project}
+        for field, values in aliases.items():
+            item[field] = None if values is None else [
+                value.replace(sha(61), sha(index * 2)).replace(sha(63), sha(index * 2 + 1))
+                for value in values]
+        data["images"][item["id"]] = item
+    set_data(data)
+    output, after = run("--apply", 2)
+    require({x["image_id"] for x in output["ambiguous"]} ==
+            {image_id(i) for i in range(200, 200 + len(cases))} and not output["delete_attempts"]
+            and not after.get("removed"), "unsafe alias was accepted or invalidated unrelated protection")
+    print("missing_malformed_mixed_or_mismatched_aliases_block_all_deletes=passed")
+
+    data = baseline()
+    data["images"][image_id(11)]["tags"] = [web + ":shared"]
+    data["images"][image_id(12)].update(tags=[web + ":shared"], digests=[web + "@" + sha(62)])
+    set_data(data)
+    output, after = run("--apply", 2)
+    require(not output["protection_complete"] and not output["delete_attempts"],
+            "same tag on two IDs did not block inventory")
+    data = baseline()
+    data["images"][image_id(11)]["tags"] = [web + "@" + sha(11)]
+    set_data(data)
+    output, after = run("--apply", 2)
+    require(not output["protection_complete"] and not output["delete_attempts"],
+            "mirrored tag conflicting with another ID's digest did not block inventory")
+
+    data = baseline()
+    data["images"][image_id(11)]["tags"] = [ref]
+    data["drop_mirror"] = image_id(11)
+    set_data(data)
+    output, after = run("--apply", 2)
+    require(not output["delete_attempts"] and not after.get("removed") and
+            "candidate aliases/classification changed" in output["errors"][0],
+            "digest alias removed before delete went unnoticed")
+    print("conflicting_alias_bindings_and_late_mirror_change_block_deletes=passed")
 
     data = baseline()
     for item in data["images"].values():
