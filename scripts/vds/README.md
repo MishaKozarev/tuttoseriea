@@ -216,6 +216,14 @@ remain untouched; unclassified/digestless or mixed aliases are retained and
 block destructive apply. Even one incomplete environment snapshot or unsafe
 mapping blocks all deletion.
 
+For unprotected project images, ordinary tags must be valid and belong to the
+same repository as the RepoDigests. Docker can also expose one identical
+`repository@sha256:<64 lowercase hex characters>` in both RepoTags and RepoDigests. Only that exact
+single-reference mirror is accepted in the digest form of RepoTags. A
+digest in RepoTags alone never establishes a release binding. Mixed tag/digest
+forms, mismatched mirrors and alias bindings to multiple IDs block deletion.
+Both original alias sets participate in the pre-delete comparison.
+
 MASTER-approved degraded-but-operational protection distinguishes missing local
 images from invalid release state. After a complete validated local inventory,
 a valid release RepoDigest with no local binding is recorded as
